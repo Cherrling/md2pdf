@@ -595,6 +595,11 @@ body {
     font-style: italic;
 }
 
+.custom-css-buttons {
+    display: flex;
+    gap: 8px;
+}
+
 /* =========================================
    Editor
    ========================================= */

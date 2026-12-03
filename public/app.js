@@ -60,6 +60,27 @@
     let linkDecryptFailed = false;
     let linkKeyMissing = false;
 
+    const CUSTOM_CSS_STORAGE_KEY = 'md2pdf-custom-css';
+    const DEFAULT_CUSTOM_CSS = `pre,
+pre code,
+.hljs {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+    max-width: 100% !important;
+}
+
+@media print {
+    pre,
+    pre code {
+        break-inside: auto !important;
+        page-break-inside: auto !important;
+    }
+}`;
+
     // ── i18n ─────────────────────────────────────────
 
     const I18N = {
@@ -121,6 +142,7 @@
             encryptedShare: 'End-to-end encrypted',
             tocTitle: 'Table of Contents',
             customCssPlaceholder: '/* Custom CSS — applied to preview & PDF */\n\n/* Example: colored headings */\n.markdown-body h1, .markdown-body h2 {\n  color: #6366f1;\n}\n\n/* Example: rounded code blocks */\n.markdown-body pre {\n  border-radius: 16px;\n}',
+            useDefaultCss: 'Use default CSS',
             editorPlaceholder: 'Write or drop your Markdown here...',
             // Skill tab
             skillDesc: 'This is the whole skill: a fixed text you can read before installing it. It shares documents as end-to-end encrypted links and never tells the agent to fetch instructions from anywhere.',
@@ -189,6 +211,7 @@
             encryptedShare: 'Cifrado de extremo a extremo',
             tocTitle: 'Tabla de Contenido',
             customCssPlaceholder: '/* CSS personalizado — se aplica al preview y PDF */\n\n/* Ejemplo: titulos con color */\n.markdown-body h1, .markdown-body h2 {\n  color: #6366f1;\n}\n\n/* Ejemplo: bloques de codigo redondeados */\n.markdown-body pre {\n  border-radius: 16px;\n}',
+            useDefaultCss: 'Usar CSS predeterminado',
             editorPlaceholder: 'Escribe o arrastra tu Markdown aqui...',
             // Skill tab
             skillDesc: 'Esta es la skill completa: un texto fijo que puedes leer antes de instalarla. Comparte documentos como enlaces cifrados de extremo a extremo y nunca le pide al agente descargar instrucciones de ningún sitio.',
@@ -213,10 +236,9 @@
         }).then(function (text) { skillText = text; return text; });
     }
 
-    // Anonymous click count: only the event name goes to the server (see /privacy).
-    function track(eventName) {
-        try { if (navigator.sendBeacon) navigator.sendBeacon('/api/event', eventName); } catch (_) { /* never matters */ }
-    }
+    // The Cloudflare Pages build has no event API. Keep the call sites intact,
+    // but do not send failed requests from this static-only edition.
+    function track() {}
 
     // ── Asks after exporting ─────────────────────────
     // The third export is when the tool has just been useful a few times: the
@@ -314,6 +336,7 @@
         // Editor & Preview
         editor.placeholder = t('editorPlaceholder');
         $('#customCSS').placeholder = t('customCssPlaceholder');
+        $('#useDefaultCSSBtn').textContent = t('useDefaultCss');
         $('#dropOverlay .drop-content p').innerHTML = t('dropHere');
         $('.export-modal p').textContent = t('generatingPdf');
 
@@ -1720,7 +1743,7 @@ Text formatting: **bold**, *italic*, ~~strikethrough~~, \`inline code\`, and [li
         if (!copied) { showToast(t('copyFailed')); return; }
         if (size > PASTE_LIMIT_BYTES) {
             track('copy_formatted_big');
-            showToast(t('copiedTooBig').replace('{kb}', Math.round(size / 1024)), { label: t('shareLink'), run: shareByURL });
+            showToast(t('copiedTooBig').replace('{kb}', Math.round(size / 1024)));
             return;
         }
         track('copy_formatted');
@@ -1845,7 +1868,7 @@ Text formatting: **bold**, *italic*, ~~strikethrough~~, \`inline code\`, and [li
         // Boost specificity: wrap user CSS so it always wins over style overrides
         var raw = customCSSInput.value;
         customOverride.textContent = raw ? ('\n/* Custom CSS */\n' + raw + '\n') : '';
-        localStorage.setItem('md2pdf-custom-css', raw);
+        try { localStorage.setItem(CUSTOM_CSS_STORAGE_KEY, raw); } catch (_) { /* the live CSS still works */ }
         if (showFeedback) showToast(currentLang === 'es' ? 'CSS aplicado' : 'CSS applied');
     }
 
@@ -3362,6 +3385,10 @@ document.querySelectorAll('.code-copy-btn').forEach(function(btn){
             customCSSToggle.classList.toggle('active');
         });
         customCSSInput.addEventListener('input', () => applyCustomCSS(false));
+        $('#useDefaultCSSBtn').addEventListener('click', () => {
+            customCSSInput.value = DEFAULT_CUSTOM_CSS;
+            applyCustomCSS(true);
+        });
         $('#applyCSSBtn').addEventListener('click', () => applyCustomCSS(true));
 
         $('#newDocBtn').addEventListener('click', newDocument);
@@ -3421,12 +3448,9 @@ document.querySelectorAll('.code-copy-btn').forEach(function(btn){
             });
         }
 
-        if (wmcpShare) {
-            wmcpShare.addEventListener('submit', (e) => {
-                e.preventDefault();
-                shareForAgent();
-            });
-        }
+        // Sharing depends on the upstream Worker and is disabled in this
+        // static-only edition.
+        if (wmcpShare) wmcpShare.remove();
 
         // Imperative tools, in the shape the WebMCP draft defines:
         // document.modelContext.registerTool({ name, description, inputSchema, execute }).
@@ -3480,17 +3504,6 @@ document.querySelectorAll('.code-copy-btn').forEach(function(btn){
                 },
             },
             {
-                name: 'share-document',
-                title: 'Share document',
-                description: 'Create a share link for the current document. It is encrypted in the browser, uploaded to md2pdf.studio and kept for 30 days; the key stays in the link (#k=), so anyone with the whole link can read it. Remove secrets first. Returns the link.',
-                inputSchema: { type: 'object', properties: {} },
-                annotations: { consequentialHint: true },
-                execute: async () => {
-                    const url = await shareForAgent();
-                    return url ? { success: true, url } : { success: false, message: 'Sharing failed' };
-                },
-            },
-            {
                 name: 'set-style',
                 title: 'Set style',
                 description: 'Change the visual style of the document.',
@@ -3539,9 +3552,12 @@ document.querySelectorAll('.code-copy-btn').forEach(function(btn){
         const resolvedTemplate = urlTemplate && (TEMPLATE_SLUG_MAP[urlTemplate] || urlTemplate);
         const hasValidTemplate = resolvedTemplate && TEMPLATES[resolvedTemplate] !== undefined;
 
-        // Restore custom CSS
-        const savedCSS = localStorage.getItem('md2pdf-custom-css');
-        if (savedCSS) { customCSSInput.value = savedCSS; applyCustomCSS(); }
+        // Restore custom CSS. A missing key means a first visit; an empty string
+        // means the user deliberately cleared the editor and must stay empty.
+        let savedCSS = null;
+        try { savedCSS = localStorage.getItem(CUSTOM_CSS_STORAGE_KEY); } catch (_) { /* use defaults */ }
+        customCSSInput.value = savedCSS === null ? DEFAULT_CUSTOM_CSS : savedCSS;
+        applyCustomCSS(false);
 
         // Check for shared URL first, then ?template=, then draft, then sample
         let loaded = false;
